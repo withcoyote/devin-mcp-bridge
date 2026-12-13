@@ -14,9 +14,15 @@ export function timestamp(value) {
   return new Date(time).toISOString() === (value.length === 20 ? value.replace('Z', '.000Z') : value) ? time : NaN;
 }
 
-function list(value, max, isValid) {
-  if (!Array.isArray(value) || value.length > max || !value.every(isValid) || new Set(value).size !== value.length) throw Error();
+function list(value, max) {
+  if (!Array.isArray(value) || value.length > max) throw Error();
   return value;
+}
+
+function uniqueSet(value, max, isValid) {
+  const set = new Set(list(value, max));
+  if (set.size !== value.length || !value.every(isValid)) throw Error();
+  return set;
 }
 
 function keys(value, required) {
@@ -37,9 +43,8 @@ function uniqueKeys(text) {
   return true;
 }
 
-function issueSet(value) {
-  return value === '*' ? null : new Set(list(value, 128, code => fits(CODE, code) && code === code.toUpperCase()));
-}
+const issueSet = value => uniqueSet(value, 128, code => fits(CODE, code) && code === code.toUpperCase());
+const allowance = value => value === '*' ? null : issueSet(value);
 
 export function configuration(env) {
   try {
@@ -49,13 +54,13 @@ export function configuration(env) {
     const parsed = JSON.parse(env.BRIDGE_POLICY);
     if (!keys(parsed, ['clients', 'routes', 'deniedIssues']) || !uniqueKeys(env.BRIDGE_POLICY)) return null;
     const routes = new Map(), destinations = new Set(), assignedIssues = new Map();
-    const denied = new Set(list(parsed.deniedIssues, 128, v => fits(CODE, v) && v === v.toUpperCase()));
-    for (const route of list(parsed.routes, 32, record)) {
+    const denied = issueSet(parsed.deniedIssues);
+    for (const route of list(parsed.routes, 32)) {
       if (!keys(route, ['projectId', 'captainThreadId', 'publisherUserIds', 'issueCodes']) ||
         !fits(ID, route.projectId) || !fits(ID, route.captainThreadId) ||
         routes.has(route.projectId) || destinations.has(route.captainThreadId)) return null;
-      const publishers = new Set(list(route.publisherUserIds, 16, v => fits(ID, v)));
-      const issues = issueSet(route.issueCodes);
+      const publishers = uniqueSet(route.publisherUserIds, 16, v => fits(ID, v));
+      const issues = allowance(route.issueCodes);
       for (const code of issues ?? []) {
         if (denied.has(code) || assignedIssues.has(code)) return null;
         assignedIssues.set(code, route.projectId);
@@ -64,7 +69,7 @@ export function configuration(env) {
       destinations.add(route.captainThreadId);
     }
     const clients = new Map(), bindings = new Set(), digests = new Set();
-    for (const entry of list(parsed.clients, 32, record)) {
+    for (const entry of list(parsed.clients, 32)) {
       if (!keys(entry, ['id', 'digestBinding', 'expiresAt', 'revoked', 'grants']) ||
         !fits(LABEL, entry.id) || !fits(BINDING, entry.digestBinding) ||
         clients.has(entry.id) || bindings.has(entry.digestBinding) || typeof entry.revoked !== 'boolean') return null;
@@ -72,10 +77,10 @@ export function configuration(env) {
       if (!Number.isFinite(expires) || (!entry.revoked && digest === undefined) ||
         (digest !== undefined && (!fits(DIGEST, digest) || digests.has(digest)))) return null;
       const grants = new Map();
-      for (const grant of list(entry.grants, 32, record)) {
+      for (const grant of list(entry.grants, 32)) {
         if (!keys(grant, ['projectId', 'issueCodes', 'allowProjectHandback']) ||
           !routes.has(grant.projectId) || grants.has(grant.projectId) || typeof grant.allowProjectHandback !== 'boolean') return null;
-        grants.set(grant.projectId, { issues: issueSet(grant.issueCodes), allowProjectHandback: grant.allowProjectHandback });
+        grants.set(grant.projectId, { issues: allowance(grant.issueCodes), allowProjectHandback: grant.allowProjectHandback });
       }
       if (!grants.size) return null;
       clients.set(entry.id, { label: entry.id, digest, revoked: entry.revoked, expires, grants });

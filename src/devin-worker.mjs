@@ -1,4 +1,5 @@
-import { authenticate, configuration } from './config.mjs';
+import { isJsonContentType } from '@modelcontextprotocol/server';
+import { authenticate, configuration, record } from './config.mjs';
 import { handler } from './devin.mjs';
 import { BodyLimit, boundedText, json } from './http.mjs';
 
@@ -13,7 +14,7 @@ export default {
     if (pathname !== '/mcp') return json({ error: 'not_found' }, 404);
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
     if (request.headers.has('Origin')) return json({ error: 'origin_not_permitted' }, 403);
-    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') ?? '') ||
+    if (!isJsonContentType(request.headers.get('Content-Type')) ||
       request.headers.has('Content-Encoding')) return json({ error: 'unsupported_media_type' }, 415);
     try {
       const policy = configuration(env);
@@ -23,22 +24,22 @@ export default {
       const rate = await env.BRIDGE_RATE_LIMIT.limit({ key: client.label });
       if (rate?.success === false) return json({ error: 'rate_limited' }, 429);
       if (rate?.success !== true) return json({ error: 'service_unavailable' }, 503);
-      let text, envelope;
+      let envelope;
       try {
-        text = await boundedText(request, MAX_BODY, AbortSignal.timeout(5_000));
-        envelope = JSON.parse(text);
+        // parsedBody skips the SDK's size check. Bound the stream before parsing.
+        envelope = JSON.parse(await boundedText(request, MAX_BODY, AbortSignal.timeout(5_000)));
       } catch (error) {
         if (error instanceof BodyLimit) return json({ error: 'request_too_large' }, 413);
         if (error instanceof SyntaxError || error instanceof TypeError) return json({ error: 'invalid_request' }, 400);
         if (error?.name === 'TimeoutError') return json({ error: 'request_timeout' }, 408);
         throw error;
       }
-      if (envelope === null || typeof envelope !== 'object' || Array.isArray(envelope)) return json({ error: 'invalid_request' }, 400);
+      if (!record(envelope)) return json({ error: 'invalid_request' }, 400);
       if (Date.now() >= client.expires) return json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
       const headers = new Headers();
       for (const name of MCP_HEADERS) if (request.headers.has(name)) headers.set(name, request.headers.get(name));
       const response = await handler(policy, client, env.BRIDGE_CAPY_API_KEY, MAX_BODY).fetch(
-        new Request(request.url, { method: 'POST', headers, body: text }),
+        new Request(request.url, { method: 'POST', headers }), { parsedBody: envelope },
       );
       const responseHeaders = new Headers(response.headers);
       responseHeaders.set('Cache-Control', 'no-store');
