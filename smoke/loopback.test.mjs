@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import worker from '../dist/worker.js';
 import { comment, environment, fakeApi, marked, outcome, payload, request } from '../tests/fixtures.mjs';
+
+test('the bundle includes the bridge license, runtime licenses and dependency notices', () => {
+  const read = path => readFileSync(new URL('../' + path, import.meta.url));
+  assert.deepEqual(read('dist/LICENSE'), read('LICENSE'));
+  const notices = read('dist/THIRD_PARTY_NOTICES.txt').toString();
+  for (const name of ['@modelcontextprotocol/server', '@modelcontextprotocol/core', 'zod']) {
+    const license = read('node_modules/' + name + '/LICENSE').toString();
+    assert.ok(license.trim() && notices.includes(name + '\n' + license), name);
+  }
+  assert.ok(read('dist/worker.js.LEGAL.txt').toString().trim());
+});
 
 test('built Worker serves a full brief-to-queue handoff over loopback with no remote traffic', async t => {
   const loopbackFetch = globalThis.fetch.bind(globalThis);
