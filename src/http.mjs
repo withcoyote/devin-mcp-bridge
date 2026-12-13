@@ -1,3 +1,5 @@
+import { isJsonContentType } from '@modelcontextprotocol/server';
+
 export class BodyLimit extends Error {}
 
 export async function boundedText(message, max, signal) {
@@ -43,7 +45,7 @@ export function capyApi(key, signal) {
       redirect: 'error',
       signal,
     });
-    if (!response.ok || !/^application\/json\b/i.test(response.headers.get('Content-Type') ?? '') ||
+    if (!response.ok || !isJsonContentType(response.headers.get('Content-Type')) ||
       response.headers.has('Content-Range') || response.status === 206) {
       void response.body?.cancel().catch(() => {});
       throw Error();

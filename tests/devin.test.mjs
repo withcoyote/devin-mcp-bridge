@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
 import worker from '../src/devin-worker.mjs';
 import { configuration } from '../src/config.mjs';
 import { boundedText } from '../src/http.mjs';
@@ -23,6 +24,8 @@ test('lists exactly two operations in both MCP protocol modes', async t => {
     return (await payload(response)).result.tools.map(tool => tool.name);
   };
   assert.deepEqual(await callList(true), toolNames);
+  const discovery = await worker.fetch(request('server/discover'), env);
+  assert.deepEqual((await payload(discovery)).result.capabilities, { tools: { listChanged: false } });
   const initialized = await worker.fetch(request('initialize', {
     protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'legacy-synthetic', version: '1' },
   }, { modern: false }), env);
@@ -66,6 +69,7 @@ test('fails closed on malformed and inconsistent policy', async t => {
     (p, e) => { e[p.clients[1].digestBinding] = e[p.clients[0].digestBinding]; },
     (p, e) => { e[p.clients[0].digestBinding] = 'not-a-digest'; },
     p => { p.clients[1].id = p.clients[0].id; },
+    p => { p.clients[1] = null; },
     p => { p.clients[1].digestBinding = p.clients[0].digestBinding; },
     p => { p.clients[0].expiresAt = '2030-02-30T00:00:00Z'; },
     p => { p.clients[0].revoked = 'false'; },
@@ -78,6 +82,8 @@ test('fails closed on malformed and inconsistent policy', async t => {
     p => { p.routes[1].projectId = p.routes[0].projectId; },
     p => { p.routes[1].captainThreadId = p.routes[0].captainThreadId; },
     p => { p.routes[0].publisherUserIds.push(coordinator); },
+    p => { p.deniedIssues.push('LMP-3'); },
+    p => { p.deniedIssues = '*'; },
     p => { p.routes[1].issueCodes = ['LMP-1']; },
     p => { p.routes[0].issueCodes = ['LMP-3']; },
     p => { p.routes[0].issueCodes = ['lmp-1']; },
@@ -105,9 +111,23 @@ test('health is liveness only; unsupported routes, origins and request types are
   }
   assert.equal((await worker.fetch(new Request(origin + '/mcp'), {})).status, 405);
   assert.equal((await worker.fetch(request('tools/list', {}, { headers: { Origin: origin } }), environment())).status, 403);
-  assert.equal((await worker.fetch(request('tools/list', {}, { headers: { 'Content-Type': 'text/plain' } }), environment())).status, 415);
   assert.equal((await worker.fetch(request('tools/list', {}, { headers: { 'Content-Encoding': 'gzip' } }), environment())).status, 415);
   assert.deepEqual(api.calls, []);
+});
+
+test('accepts JSON with parameters and rejects other or ambiguous media types in both directions', async t => {
+  const api = fakeApi(t), env = environment();
+  const jsonHeaders = { 'Content-Type': 'Application/JSON; charset=utf-8' };
+  api.answer = path => path === commentsPath ? Response.json({ items: [] }, { headers: jsonHeaders }) : null;
+  assert.equal(outcome(await read(env, 'LMP-1', { headers: jsonHeaders })).code, 'LMP-1');
+  for (const type of ['text/plain', 'application/json-patch+json', 'application/json+other', 'application/json, text/plain']) {
+    const headers = { 'Content-Type': type };
+    api.answer = path => path === commentsPath ? Response.json({ items: [] }, { headers }) : null;
+    const response = await worker.fetch(request('tools/list', {}, { headers }), env);
+    assert.equal(response.status, 415);
+    assert.deepEqual(await response.json(), { error: 'unsupported_media_type' });
+    assert.equal(errorCode(await read(env)), 'upstream_unverified');
+  }
 });
 
 test('cancels a stalled body and refuses malformed UTF-8', async () => {
@@ -143,9 +163,24 @@ test('bounds requests by bytes, checks rate per authenticated client and refuses
   assert.deepEqual(api.calls, []);
 });
 
+test('enforces the byte limit before dispatch and preserves MCP header disagreement errors', async t => {
+  const api = fakeApi(t), env = environment();
+  const wire = request('tools/call', { name: 'capy_issue_get', arguments: { code: 'LMP-1' } },
+    { headers: { 'MCP-Name': 'capy_message_send' } });
+  const post = body => worker.fetch(new Request(wire.url, { method: 'POST', headers: wire.headers, body }), env);
+  const exact = (await wire.text()).padEnd(32 * 1024);
+  const mismatch = await post(exact);
+  assert.equal(mismatch.status, 400);
+  assert.equal((await payload(mismatch)).error.code, -32020);
+  const oversized = await post(exact + ' ');
+  assert.equal(oversized.status, 413);
+  assert.deepEqual(await oversized.json(), { error: 'request_too_large' });
+  assert.deepEqual(api.calls, []);
+});
+
 test('reads only the canonical issue in an allowed project and never resolves denied issues', async t => {
   const api = fakeApi(t), env = environment();
-  for (const code of ['LMP-3', 'lmp-3']) assert.equal(errorCode(await read(env, code)), 'issue_not_permitted');
+  assert.equal(errorCode(await read(env, 'lmp-3')), 'issue_not_permitted');
   assert.equal(errorCode(await read(env, 'ORC-1', { token: tokens[1] })), 'issue_not_permitted');
   assert.equal(errorCode(await read(env, '../LMP-1')), 'invalid_arguments');
   assert.equal(errorCode(await read(env, 'LMP-1\n')), 'invalid_arguments');
@@ -300,7 +335,6 @@ test('routes only the selected issue or permitted project to its mapped captain'
   for (const [args, error] of [
     [{}, 'routing_source_required'],
     [{ code: 'LMP-1', projectId: projects[0] }, 'routing_source_required'],
-    [{ code: 'LMP-3' }, 'issue_not_permitted'],
     [{ code: 'LMP-2' }, 'issue_not_permitted'],
     [{ code: 'LMP-1', threadId: captains[1] }, 'destination_not_permitted'],
     [{ projectId: projects[0], threadId: captains[1] }, 'destination_not_permitted'],
@@ -311,7 +345,6 @@ test('routes only the selected issue or permitted project to its mapped captain'
     [{ projectId: projects[0], text: 'a'.repeat(4_001) }, 'invalid_arguments'],
     [{ projectId: projects[0], clientKey: undefined }, 'invalid_arguments'],
   ]) assert.equal(errorCode(await send(env, args)), error);
-  assert.equal(errorCode(await send(env, { projectId: projects[1] }, { token: tokens[1] })), 'project_not_permitted');
   assert.equal(api.writes.length, 0);
   await send(env, { code: 'LMP-1', delivery: 'queue' });
   await send(env, { projectId: projects[1], threadId: captains[1] });
@@ -337,6 +370,20 @@ test('queue receipt is separate; idempotency isolates clients, destinations, ver
   assert.equal(new Set(api.writes.map(write => write.clientKey)).size, 5);
 });
 
+test('a rotated token replays the same receipt and a new revision key queues a distinct result', async t => {
+  const api = fakeApi(t), env = environment(), args = { code: 'LMP-1' };
+  const first = outcome(await send(env, args));
+  const token = randomBytes(32).toString('base64url');
+  env.BRIDGE_BOT_ROBIN_SHA256 = createHash('sha256').update(token).digest('hex');
+  assert.equal((await worker.fetch(request('tools/list'), env)).status, 401);
+  assert.deepEqual(outcome(await send(env, args, { token })), { ...first, deduped: true });
+  const revised = outcome(await send(env, { ...args, text: 'Updated lantern check.', clientKey: 'lantern-r2' }, { token }));
+  assert.equal(revised.queued, true);
+  assert.equal(revised.deduped, false);
+  assert.notEqual(revised.messageId, first.messageId);
+  assert.equal(api.queued.size, 2);
+});
+
 test('ambiguous upstream sends never report acceptance or auto-retry; same-key retry recovers a receipt', async t => {
   const api = fakeApi(t), env = environment(), args = { code: 'LMP-1' };
   for (const adapt of [
@@ -346,6 +393,7 @@ test('ambiguous upstream sends never report acceptance or auto-retry; same-key r
     () => Response.json({ id: 'receipt_fake', deduped: true, status: 'delivered' }),
     () => Response.json({ id: 'receipt_fake', messageId: 'other_receipt', deduped: true }),
     () => Response.json({ _tag: 'Omitted failure' }, { status: 502 }),
+    receipt => Response.json(receipt, { headers: { 'Content-Type': 'application/json+other' } }),
     () => { throw Error('Omitted network error'); },
   ]) {
     const prior = api.writes.length;

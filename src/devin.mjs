@@ -1,4 +1,4 @@
-import { createMcpHandler, McpServer, ProtocolError } from '@modelcontextprotocol/server';
+import { createMcpHandler, ProtocolError, Server } from '@modelcontextprotocol/server';
 import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/server/validators/cf-worker';
 import { CODE, ID, record, sha256hex, timestamp } from './config.mjs';
 import { capyApi } from './http.mjs';
@@ -168,17 +168,21 @@ const tools = [
     run: sendResult,
   },
 ];
+const catalog = tools.map(({ run, ...tool }) => tool);
+const handlers = new Map(tools.map(({ name, run, inputSchema }) =>
+  [name, { run, validate: validator.getValidator(inputSchema) }]));
 
 export function handler(policy, client, apiKey, maxSize) {
   return createMcpHandler(() => {
-    const mcp = new McpServer({ name: 'bridge-devin', version: '0.1.0' }, { jsonSchemaValidator: validator });
-    mcp.server.registerCapabilities({ tools: { listChanged: false } });
-    mcp.server.setRequestHandler('tools/list', () => ({ tools: tools.map(({ run, ...tool }) => tool) }));
-    mcp.server.setRequestHandler('tools/call', async request => {
-      const tool = tools.find(candidate => candidate.name === request.params?.name);
+    const mcp = new Server({ name: 'bridge-devin', version: '0.1.0' }, {
+      capabilities: { tools: { listChanged: false } }, jsonSchemaValidator: validator,
+    });
+    mcp.setRequestHandler('tools/list', () => ({ tools: catalog }));
+    mcp.setRequestHandler('tools/call', async request => {
+      const tool = handlers.get(request.params?.name);
       if (!tool) throw new ProtocolError(-32602, 'Unknown tool');
       const args = request.params?.arguments ?? {};
-      if (!validator.getValidator(tool.inputSchema)(args).valid) return failure('invalid_arguments');
+      if (!tool.validate(args).valid) return failure('invalid_arguments');
       try {
         const api = capyApi(apiKey, AbortSignal.timeout(Math.min(8_000, Math.max(0, client.expires - Date.now()))));
         return await tool.run({ policy, client, api }, args);

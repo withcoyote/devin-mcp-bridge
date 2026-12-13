@@ -48,7 +48,9 @@ The limit is 3 attempts. Does attempts > 3 block a fourth try?
 [/External task brief v1]
 ```
 
-Replace a brief with a new marked comment. To withdraw it, publish a new marked comment with `[Withdrawn]` as its entire inner text. Do not edit or delete a previous brief. If the bridge refuses an ambiguous, stale, malformed or unverifiable latest record, publish a fresh one after checking the issue. A missing brief is not a new assignment.
+Replace a brief with a new marked comment. To withdraw it, publish a new marked comment with `[Withdrawn]` as its entire inner text. Do not edit or delete a previous brief. If the bridge refuses an ambiguous, stale, malformed or unverifiable latest record, publish a fresh one after checking the issue.
+
+Tell the Bot to stop and ask the captain for a fresh brief if a read returns `brief: null` or a brief error. Withdrawal clears the brief on subsequent reads. Sending does not check for an active brief. To block further sends, revoke the Bot in policy and remove its digest binding. Already queued results remain in the inbox.
 
 Ask the Bot separately, in the provider, to read a known issue with `capy_issue_get`. To return work, send `capy_message_send` exactly one of `code` or an explicitly enabled `projectId`, plus the result `text` and a stable `clientKey` for that revision. `threadId`, when present, must match the configured route. `delivery` is always `queue`. For an issue handback, the bridge labels the result with the verified issue code. Retry only the same revision with the same `clientKey`, client ID, service principal and issue or direct-project route. Do not switch selectors during a retry. Give materially revised work a new key.
 

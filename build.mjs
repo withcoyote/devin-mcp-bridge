@@ -5,6 +5,7 @@ await build({
   entryPoints: ['src/devin-worker.mjs'],
   outfile: 'dist/worker.js',
   bundle: true,
+  minify: true,
   format: 'esm',
   platform: 'browser',
   conditions: ['workerd', 'worker'],
