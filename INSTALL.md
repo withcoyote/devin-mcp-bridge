@@ -7,17 +7,42 @@ Use Node 22.13 or newer. Clone the canonical repository, install the locked pack
 ```sh
 git clone https://github.com/withcoyote/devin-mcp-bridge.git
 cd devin-mcp-bridge
-npm ci --ignore-scripts
+npm ci --ignore-scripts --no-audit --no-fund
 npm run verify
 ```
 
-This checks the exact list and SHA-256 hashes of tracked files, runs the regression tests, builds the Worker, tests it over loopback HTTP and runs the [demo](README.md#try-a-handoff-locally). Only the loopback test opens a local port. Both exercises replace upstream calls with in-memory fixtures and use temporary credentials. Neither requires access to a provider account.
+Verification runs on your machine or your own runner. It checks tracked files and SHA-256 hashes, runs the regression tests, builds the Worker, checks the license and notices, tests the bundle over loopback HTTP and runs the [demo](README.md#try-a-handoff-locally). Only the loopback test opens a local port. All provider calls use synthetic fixtures.
+
+For release checks, repeat the install and verification commands under Node 22.13.0 and Node 24. Each run checks the active runtime. The repository has no GitHub Actions workflow.
 
 From a source archive without Git metadata, use `shasum -a 256 -c MANIFEST.sha256`, then run `npm ci --ignore-scripts`, `npm test`, `npm run demo` and `npm run smoke` in that order. The demo builds the Worker used by the smoke test.
 
 When contributing changes, review and stage new files first, run `npm run manifest`, inspect the manifest diff, then run `npm run verify`. The manifest checks consistency with the checkout. It does not authenticate the person who published it.
 
 If you copy the built Worker, keep `dist/LICENSE`, `dist/THIRD_PARTY_NOTICES.txt` and `dist/worker.js.LEGAL.txt` alongside it.
+
+## Before replacing an existing Worker
+
+An adapter configured with only `DEVIN_*` bindings is incompatible with this build. Replacing its code alone can leave `GET /health` returning 200 while `POST /mcp` returns 503. Keep the existing version active until you have verified the policy, Bot token format, routes and rate limiter. Reconcile any uncertain sends first. Changing the handback key format or service principal can cause a retry to queue a second message.
+
+For an installation serving at least one Bot, export **only binding names and types** from the intended Worker as a JSON array. Omit all values and keep the inventory outside the checkout. This synthetic example shows the input shape.
+
+```json
+[
+  { "name": "BRIDGE_POLICY", "type": "secret_text" },
+  { "name": "BRIDGE_CAPY_API_KEY", "type": "secret_text" },
+  { "name": "BRIDGE_BOT_ROBIN_SHA256", "type": "secret_text" },
+  { "name": "BRIDGE_RATE_LIMIT", "type": "ratelimit" }
+]
+```
+
+```sh
+npm run check:bindings < /path/to/binding-inventory.json
+```
+
+The offline check fails if any required binding category is missing or mistyped. It checks for at least one Bot digest binding. It cannot match every Bot to the private policy, validate credentials or establish permissions.
+
+On an isolated candidate, send a JSON `POST /mcp` with body `{}`, no `Origin` and no bearer. Expect 401 and `WWW-Authenticate: Bearer`. A 503 at this step indicates the Worker could not load its configuration. With an authorized Bot, verify that `tools/list` returns exactly the two tools below before directing traffic to the candidate. Keep the previous version and settings available for rollback.
 
 ## Configure a new installation
 

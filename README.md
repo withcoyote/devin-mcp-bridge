@@ -32,7 +32,7 @@ Publish a marked brief on an allowed issue, ask the Bot to read it, then review 
 
 ## Install
 
-Follow [INSTALL.md](INSTALL.md) to configure your own Worker, restricted Capy key, per-Bot credentials and routes. Run `npm run verify` to check the tracked source, tests, build, loopback smoke test and demo.
+Follow [INSTALL.md](INSTALL.md) to configure your own Worker, restricted Capy key, per-Bot credentials and routes. After installation, `npm run verify` checks the source, tests, build, notices, loopback HTTP and demo locally. [Check binding compatibility](INSTALL.md#before-replacing-an-existing-worker) before upgrading an existing Worker.
 
 ## For agents
 
